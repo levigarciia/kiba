@@ -12,6 +12,7 @@ use kiba_core::{
 };
 use kiba_system::{copy_text_to_clipboard, open_terminal_in};
 use kiba_ui::{Icon, icon_tinted, render_preview_body};
+use std::path::PathBuf;
 
 impl KibaApp {
     pub fn render_preview_pane(&mut self, cx: &mut Context<Self>) -> Div {
@@ -1035,6 +1036,206 @@ impl KibaApp {
         card
     }
 
+    /// Escolhe o ícone de um favorito da barra lateral.
+    fn render_favorite_icon_picker(
+        &mut self,
+        path: &PathBuf,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette;
+        let cx_for_items: &Context<Self> = cx;
+        let current: &str = self
+            .config
+            .favorites
+            .iter()
+            .find(|f| f.path == *path)
+            .map(|f| f.icon.as_str())
+            .unwrap_or("");
+
+        let candidates: Vec<(kiba_ui::Icon, &'static str)> = vec![
+            (kiba_ui::Icon::Folder, "Pasta"),
+            (kiba_ui::Icon::Home, "Início"),
+            (kiba_ui::Icon::Downloads, "Downloads"),
+            (kiba_ui::Icon::Documents, "Documentos"),
+            (kiba_ui::Icon::Pictures, "Imagens"),
+            (kiba_ui::Icon::Screenshots, "Capturas de tela"),
+            (kiba_ui::Icon::Videos, "Vídeos"),
+            (kiba_ui::Icon::Music, "Músicas"),
+            (kiba_ui::Icon::Projects, "Projetos"),
+            (kiba_ui::Icon::Desktop, "Área de trabalho"),
+        ];
+
+        let mut card = div()
+            .id("favorite-icon-picker")
+            .occlude()
+            .w(px(520.0))
+            .max_w(relative(0.92))
+            .rounded(px(20.))
+            .bg(p.surface)
+            .shadow_lg()
+            .border_1()
+            .border_color(p.border_subtle)
+            .p(px(20.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pb(px(6.))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(18.))
+                            .text_color(p.accent)
+                            .child("Ícone do favorito"),
+                    )
+                    .child(
+                        div()
+                            .id("fav-icon-close")
+                            .cursor_pointer()
+                            .text_color(p.text_muted)
+                            .hover(|s| s.text_color(p.text))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.modal = None;
+                                this.restore_focus(window, cx);
+                                cx.notify();
+                            }))
+                            .child("×"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(p.text_muted)
+                    .child("Escolha o ícone que vai representar este favorito na barra lateral."),
+            )
+            .child(
+                div()
+                    .id("fav-icon-grid")
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(10.))
+                    .children(
+                        candidates
+                            .into_iter()
+                            .enumerate()
+                            .map(move |(i, (kind, label))| {
+                                let glyph = kind.classic_glyph();
+                                let selected = current == glyph;
+                                let path = path.clone();
+                                let kind_label = label.to_string();
+                                div()
+                                    .id(("fav-icon", i))
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .cursor_pointer()
+                                    .px(px(10.))
+                                    .py(px(10.))
+                                    .rounded(px(10.))
+                                    .border_1()
+                                    .border_color(if selected {
+                                        p.accent
+                                    } else {
+                                        p.border_subtle
+                                    })
+                                    .bg(if selected {
+                                        p.selected
+                                    } else {
+                                        p.surface_alt
+                                    })
+                                    .hover(|s| s.border_color(p.accent))
+                                    .on_click(
+                                        cx_for_items.listener(
+                                            move |this, _, window, cx| {
+                                                if let Some(fav) = this
+                                                    .config
+                                                    .favorites
+                                                    .iter_mut()
+                                                    .find(|f| f.path == path)
+                                                {
+                                                    fav.icon = kind.classic_glyph().into();
+                                                }
+                                                this.save_config();
+                                                this.modal = None;
+                                                this.restore_focus(window, cx);
+                                                cx.notify();
+                                            },
+                                        ),
+                                    )
+                                    .child(kiba_ui::icon(kind, 24., p))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(if selected {
+                                                FontWeight::BOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if selected {
+                                                p.accent
+                                            } else {
+                                                p.text
+                                            })
+                                            .child(kind_label),
+                                    )
+                            }),
+                    ),
+            );
+
+        card = card.child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .gap(px(8.))
+                .pt(px(6.))
+                .child(
+                    div()
+                        .id("fav-icon-cancel")
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .border_1()
+                        .border_color(p.border_subtle)
+                        .text_size(px(11.0))
+                        .text_color(p.text_muted)
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(p.border).text_color(p.text))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.modal = None;
+                            this.restore_focus(window, cx);
+                            cx.notify();
+                        }))
+                        .child("Cancelar"),
+                ),
+        );
+
+        div()
+            .id("fav-icon-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .bg(gpui::rgba(0x000000aa))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.modal = None;
+                    this.input_focus = InputFocus::None;
+                    this.restore_focus(window, cx);
+                    cx.notify();
+                }),
+            )
+            .child(card)
+    }
+
     pub fn render_modal(&mut self, modal: ModalState, cx: &mut Context<Self>) -> impl IntoElement {
         let card: gpui::AnyElement = match modal {
             ModalState::Editor => self.editor(cx).into_any_element(),
@@ -1048,6 +1249,9 @@ impl KibaApp {
             }
             ModalState::ConfirmDelete(cfg) => {
                 self.render_confirm_delete_card(cfg, cx).into_any_element()
+            }
+            ModalState::FavoriteIconPicker { path } => {
+                self.render_favorite_icon_picker(&path, cx).into_any_element()
             }
         };
 

@@ -201,6 +201,34 @@ impl Icon {
         }
     }
 
+    /// Ícone de pasta por tipo (Downloads, Imagens, Vídeos…) derivado do nome.
+    /// Usado tanto na barra lateral quanto na área de arquivos, para que pastas
+    /// especiais ganhem o ícone próprio em qualquer lugar do explorer.
+    pub fn from_name(name: &str) -> Self {
+        let lower = name.to_ascii_lowercase();
+        match lower.as_str() {
+            "downloads" => Self::Downloads,
+            "documents" | "documentos" => Self::Documents,
+            "pictures" | "imagens" => Self::Pictures,
+            "screenshots" | "capturas" => Self::Screenshots,
+            "videos" | "vídeos" => Self::Videos,
+            "music" | "músicas" => Self::Music,
+            "projects" | "projetos" | "code" => Self::Projects,
+            "desktop" => Self::Desktop,
+            _ => Self::Folder,
+        }
+    }
+
+    /// Ícone de pasta por tipo derivado do caminho do diretório.
+    pub fn from_dir(path: &Path) -> Self {
+        Self::from_name(
+            &path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default(),
+        )
+    }
+
     pub fn from_favorite(saved_icon: &str, path: &Path) -> Self {
         match saved_icon {
             "󰋜" => return Self::Home,
@@ -214,21 +242,7 @@ impl Icon {
             "󰟀" => return Self::Desktop,
             _ => {}
         }
-        let lower = path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
-        match lower.as_str() {
-            "downloads" => Self::Downloads,
-            "documents" | "documentos" => Self::Documents,
-            "pictures" | "imagens" => Self::Pictures,
-            "screenshots" | "capturas" => Self::Screenshots,
-            "videos" | "vídeos" => Self::Videos,
-            "music" | "músicas" => Self::Music,
-            "projects" | "projetos" | "code" => Self::Projects,
-            "desktop" => Self::Desktop,
-            _ => Self::Folder,
-        }
+        Self::from_dir(path)
     }
 
     pub fn from_device(is_network: bool, removable: bool, device_path: &str) -> Self {
@@ -381,7 +395,15 @@ pub fn icon_tinted(kind: Icon, size_px: f32, tint: Rgba, p: Palette) -> AnyEleme
 
 /// Renders a file or folder icon from a `FileEntry`, preserving its exact Nerd Font glyph in Classic mode.
 pub fn file_icon(entry: &FileEntry, size_px: f32, p: Palette) -> AnyElement {
-    let kind = Icon::from_file(&entry.name, entry.is_dir, entry.is_symlink, entry.mode);
+    let kind = if entry.is_dir {
+        if entry.is_symlink {
+            Icon::FolderLink
+        } else {
+            Icon::from_name(&entry.name)
+        }
+    } else {
+        Icon::from_file(&entry.name, false, entry.is_symlink, entry.mode)
+    };
     let tint = if entry.is_dir {
         p.accent
     } else if entry.mode & 0o111 != 0 {
@@ -402,7 +424,15 @@ pub fn file_icon_by_name(
     size_px: f32,
     p: Palette,
 ) -> AnyElement {
-    let kind = Icon::from_file(name, is_dir, is_symlink, mode);
+    let kind = if is_dir {
+        if is_symlink {
+            Icon::FolderLink
+        } else {
+            Icon::from_name(name)
+        }
+    } else {
+        Icon::from_file(name, false, is_symlink, mode)
+    };
     let tint = if is_dir {
         p.accent
     } else if mode & 0o111 != 0 {

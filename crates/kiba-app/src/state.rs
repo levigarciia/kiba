@@ -53,6 +53,20 @@ pub enum PromptKind {
     Ssh(Option<usize>),
 }
 
+/// Menu de clique direito aberto sobre um favorito da barra lateral.
+#[derive(Clone)]
+pub struct FavoriteCtxMenu {
+    pub path: PathBuf,
+    pub position: Point<Pixels>,
+}
+
+/// Seleção por arraste de área (marquee) na lista de arquivos.
+pub struct RubberBand {
+    pub pane_idx: usize,
+    pub start: Point<Pixels>,
+    pub end: Point<Pixels>,
+}
+
 #[derive(Clone, Debug)]
 pub struct PromptModal {
     pub kind: PromptKind,
@@ -93,6 +107,7 @@ pub enum ModalState {
     QuickLook(PreviewData),
     Properties(FileProperties),
     ConfirmDelete(ConfirmDeleteModal),
+    FavoriteIconPicker { path: PathBuf },
 }
 
 #[derive(Clone, Debug)]
@@ -294,6 +309,13 @@ pub struct KibaApp {
     pub active_transfer: Option<Arc<TransferProgress>>,
 
     pub context_menu: Option<ContextMenu>,
+    pub favorite_ctx_menu: Option<FavoriteCtxMenu>,
+    pub rubber_band: Option<RubberBand>,
+    /// Deslocamento de cada área de arquivos na janela, capturado durante a
+    /// pintura para converter a posição do mouse em coordenadas de conteúdo
+    /// durante o arraste de área (marquee). Um índice por painel (exibição
+    /// dividida).
+    pub list_wrap_offset: [Point<Pixels>; 2],
     pub modal: Option<ModalState>,
     pub toast: Option<StatusToast>,
 
@@ -386,6 +408,9 @@ impl KibaApp {
             undo_stack: Vec::new(),
             active_transfer: None,
             context_menu: None,
+            favorite_ctx_menu: None,
+            rubber_band: None,
+            list_wrap_offset: [Point::default(), Point::default()],
             modal: None,
             toast: None,
             thumbnails: Default::default(),
@@ -477,14 +502,21 @@ impl Render for KibaApp {
                     this.config.sidebar_width = x.round().clamp(176.0, 380.0);
                     cx.notify();
                 }
+                if let Some(band) = this.rubber_band.as_mut() {
+                    band.end = ev.position;
+                    cx.notify();
+                }
             }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _, _window, _cx| {
+                cx.listener(move |this, _, _window, cx| {
                     this.resizing_split = None;
                     if this.resizing_sidebar {
                         this.resizing_sidebar = false;
                         this.save_config();
+                    }
+                    if this.rubber_band.is_some() {
+                        this.apply_rubber_band(this.rubber_band.as_ref().unwrap().pane_idx, cx);
                     }
                 }),
             )
@@ -498,6 +530,9 @@ impl Render for KibaApp {
 
         if let Some(menu) = self.context_menu.clone() {
             root = root.child(self.render_context_menu(menu, window, cx));
+        }
+        if let Some(menu) = self.favorite_ctx_menu.clone() {
+            root = root.child(self.render_favorite_ctx_menu(menu, window, cx));
         }
 
         if let Some(modal) = self.modal.clone() {

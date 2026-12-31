@@ -128,8 +128,11 @@ pub fn default_sidebar_favorites(home: &str) -> Vec<SidebarFavorite> {
     ];
     let mut out = Vec::new();
     for (label, folder, icon) in candidates {
-        let p = base.join(folder);
-        let p = if p.is_dir() { p } else { base.join(label) };
+        // Prioriza a pasta com o nome localizado (ex. "Imagens") antes do nome em
+        // inglês (ex. "Pictures"), para que o atalho aponte para a pasta que o
+        // usuário realmente tem no diretório raiz.
+        let p = base.join(label);
+        let p = if p.is_dir() { p } else { base.join(folder) };
         if p.is_dir() {
             out.push(SidebarFavorite {
                 group: String::new(),

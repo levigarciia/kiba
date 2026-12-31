@@ -8,6 +8,7 @@ use gpui::{
     Context, Div, ExternalPaths, FontWeight, MouseButton, MouseDownEvent, div, prelude::*, px,
     uniform_list,
 };
+use crate::state::RubberBand;
 use kiba_core::{PaneLocation, SortColumn, format_size, format_timestamp};
 use kiba_system::{eject_block_device, mount_block_device, unmount_block_device};
 use kiba_ui::{
@@ -523,7 +524,10 @@ impl KibaApp {
         let list = uniform_list(
             ("file-ul", pane_idx),
             count.div_ceil(columns),
-            cx.processor(move |this, range: Range<usize>, _window, cx| {
+            cx.processor(move |this, range: Range<usize>, window, cx| {
+                // Captura o deslocamento da área de arquivos na janela para
+                // converter coordenadas do mouse em coordenadas de conteúdo.
+                this.list_wrap_offset[pane_idx] = window.element_offset();
                 let p = this.palette;
                 let is_active_pane = this.active_pane == pane_idx;
                 let pane = this.pane(pane_idx);
@@ -974,8 +978,10 @@ impl KibaApp {
         .track_scroll(&scroll_handle)
         .size_full();
 
-        div()
+        let offset = self.list_wrap_offset[pane_idx];
+        let mut wrap = div()
             .id(("list-wrap", pane_idx))
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
@@ -993,8 +999,124 @@ impl KibaApp {
                     cx.notify();
                 }),
             )
-            .child(list)
-            .into_any_element()
+            // Arrastar no fundo da lista inicia a seleção por área (marquee).
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _w, cx| {
+                    if this.rubber_band.is_some() {
+                        return;
+                    }
+                    this.context_menu = None;
+                    if this.input_focus != InputFocus::None {
+                        this.input_focus = InputFocus::None;
+                    }
+                    this.active_pane = pane_idx;
+                    this.rubber_band = Some(RubberBand {
+                        pane_idx,
+                        start: ev.position,
+                        end: ev.position,
+                    });
+                    cx.notify();
+                }),
+            )
+            .child(list);
+
+        if let Some(band) = &self.rubber_band {
+            if band.pane_idx == pane_idx {
+                wrap = wrap.child(
+                    div()
+                        .absolute()
+                        .left((band.start.x.min(band.end.x)) - offset.x)
+                        .top((band.start.y.min(band.end.y)) - offset.y)
+                        .w((band.end.x - band.start.x).abs())
+                        .h((band.end.y - band.start.y).abs())
+                        .border_1()
+                        .border_color(p.accent)
+                        .bg(gpui::Rgba {
+                            r: p.accent.r,
+                            g: p.accent.g,
+                            b: p.accent.b,
+                            a: 0.15,
+                        }),
+                );
+            }
+        }
+
+        wrap.into_any_element()
+    }
+
+    /// Finaliza o arraste de área (marquee): seleciona todas as faixas de linhas
+    /// cujo intervalo vertical se sobrepõe ao retângulo do arraste.
+    pub fn apply_rubber_band(&mut self, pane_idx: usize, cx: &mut Context<Self>) {
+        let Some(band) = self.rubber_band.take() else {
+            return;
+        };
+        // Um clique sem arrasto (ou arrasto abaixo do limiar) não seleciona área:
+        // apenas limpa a seleção, como clicar no fundo da lista.
+        let dx: f32 = (band.end.x - band.start.x).abs().into();
+        let dy: f32 = (band.end.y - band.start.y).abs().into();
+        if dx < 6.0 && dy < 6.0 {
+            self.pane_mut(pane_idx).selected.clear();
+            cx.notify();
+            return;
+        }
+        // Lê os dados do painel dentro de um escopo para liberar o empréstimo
+        // imutável antes de mutar a seleção abaixo.
+        let (count, cursor_idx, rows, columns, strip_height, offset, scroll) = {
+            let pane = self.pane(pane_idx);
+            let count = pane.rows.len();
+            let cursor_idx = pane.cursor_idx;
+            if count == 0 {
+                cx.notify();
+                return;
+            }
+            let view = pane.view;
+            let grid = matches!(view, kiba_core::ViewMode::Grid | kiba_core::ViewMode::Gallery);
+            let columns = if grid { pane.columns.max(1) } else { 1 };
+            let tile = self.tile_size(pane_idx);
+            let image_h = tile * if view == kiba_core::ViewMode::Gallery { 0.8 } else { 0.72 };
+            let strip_height = if grid {
+                image_h + if view == kiba_core::ViewMode::Gallery { 42. } else { 58. }
+            } else if view == kiba_core::ViewMode::Compact {
+                if self.config.spacious { 32. } else { 26. }
+            } else {
+                if self.config.spacious { 44. } else { 36. }
+            };
+            let offset = self.list_wrap_offset[pane_idx];
+            let scroll = pane.scroll.0.borrow().base_handle.offset().y;
+            let rows = pane.rows.clone();
+            (count, cursor_idx, rows, columns, strip_height, offset, scroll)
+        };
+
+        let band_top: f32 =
+            f32::from(band.start.y.min(band.end.y) - offset.y + scroll).max(0.0);
+        let band_bottom: f32 = f32::from(band.start.y.max(band.end.y) - offset.y + scroll);
+
+        let mut selected = std::collections::HashSet::new();
+        let num_strips = count.div_ceil(columns);
+        for strip in 0..num_strips {
+            let strip_top = strip as f32 * strip_height;
+            let strip_bottom = strip_top + strip_height;
+            if strip_bottom <= band_top || strip_top >= band_bottom {
+                continue;
+            }
+            let lo = strip * columns;
+            let hi = ((strip + 1) * columns).min(count);
+            for idx in lo..hi {
+                if let Some(row) = rows.get(idx) {
+                    selected.insert(row.entry.path.clone());
+                }
+            }
+        }
+
+        if selected.is_empty() {
+            // Nada sob o arraste: mantém a seleção atual (ou limpa se clicou sem arrastar).
+            self.pane_mut(pane_idx).selected.clear();
+        } else {
+            self.pane_mut(pane_idx).selected.extend(selected);
+        }
+        self.pane_mut(pane_idx).cursor_idx = cursor_idx;
+        cx.notify();
     }
 
     fn render_trash_view(&mut self, pane_idx: usize, cx: &mut Context<Self>) -> Div {

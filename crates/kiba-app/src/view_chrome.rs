@@ -993,15 +993,17 @@ impl KibaApp {
                                     })
                                     .on_mouse_down(
                                         MouseButton::Right,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.ask(
-                                                crate::state::PromptKind::Favorite(path.clone()),
-                                                "Editar favorito",
-                                                "Esvazie o nome para desfavoritar",
-                                                old.clone(),
-                                                cx,
-                                            )
-                                        }),
+                                        cx.listener(
+                                            move |this, ev: &gpui::MouseDownEvent, _w, cx| {
+                                                cx.stop_propagation();
+                                                this.favorite_ctx_menu =
+                                                    Some(crate::state::FavoriteCtxMenu {
+                                                        path: path.clone(),
+                                                        position: ev.position,
+                                                    });
+                                                cx.notify();
+                                            }
+                                        ),
                                     )
                                     .child(self.sidebar_dir_item(
                                         ("sb-fav", idx),
@@ -1516,5 +1518,144 @@ impl KibaApp {
             );
         }
         el
+    }
+
+    /// Menu de clique direito de um favorito da barra lateral: editar nome,
+    /// escolher ícone ou remover.
+    pub fn render_favorite_ctx_menu(
+        &mut self,
+        menu: crate::state::FavoriteCtxMenu,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette;
+        let path = menu.path.clone();
+        let old = self
+            .config
+            .favorites
+            .iter()
+            .find(|f| f.path == path)
+            .map(|f| f.name.clone())
+            .unwrap_or_default();
+
+        let left_px: f32 = menu.position.x.into();
+        let top_px: f32 = menu.position.y.into();
+        let clamped_x = left_px.min(f32::from(window.viewport_size().width) - 210.).max(8.0);
+        let clamped_y = top_px.min(f32::from(window.viewport_size().height) - 200.).max(36.0);
+
+        let path_close = path.clone();
+        let path_remove = path.clone();
+        let path_icon = path.clone();
+        let path_name = path.clone();
+
+        let mut box_el = div()
+            .id("favorite-ctx-menu")
+            .absolute()
+            .left(px(clamped_x))
+            .top(px(clamped_y))
+            .w(px(200.0))
+            .bg(p.surface_alt)
+            .border_1()
+            .border_color(p.border_subtle)
+            .shadow_lg()
+            .rounded(px(10.))
+            .py(px(3.0))
+            .text_size(px(11.0))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        box_el = box_el.child(self.fav_ctx_item(
+            "fav-ctx-edit",
+            Icon::Edit,
+            "Editar nome",
+            cx.listener(move |this, _, _, cx| {
+                this.favorite_ctx_menu = None;
+                this.ask(
+                    crate::state::PromptKind::Favorite(path_name.clone()),
+                    "Editar favorito",
+                    "Esvazie o nome para desfavoritar",
+                    old.clone(),
+                    cx,
+                );
+            }),
+        ));
+
+        box_el = box_el.child(self.fav_ctx_item(
+            "fav-ctx-icon",
+            Icon::FileImage,
+            "Ícone do favorito",
+            cx.listener(move |this, _, _, cx| {
+                this.favorite_ctx_menu = None;
+                this.modal =
+                    Some(crate::state::ModalState::FavoriteIconPicker { path: path_icon.clone() });
+                cx.notify();
+            }),
+        ));
+
+        let pinned = self.config.favorites.iter().any(|f| f.path == path_remove);
+        box_el = box_el.child(self.fav_ctx_item(
+            "fav-ctx-remove",
+            Icon::StarOutline,
+            if pinned { "Remover dos favoritos" } else { "Remover" },
+            cx.listener(move |this, _, _, cx| {
+                this.favorite_ctx_menu = None;
+                this.config.favorites.retain(|f| f.path != path_close);
+                this.save_config();
+                cx.notify();
+            }),
+        ));
+
+        div()
+            .id("favorite-ctx-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.favorite_ctx_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.favorite_ctx_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(box_el)
+    }
+
+    fn fav_ctx_item(
+        &self,
+        id: &'static str,
+        kind: Icon,
+        label: &'static str,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    ) -> impl IntoElement {
+        let p = self.palette;
+        div()
+            .id(id)
+            .h(px(28.0))
+            .flex_shrink_0()
+            .px(px(10.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .cursor_pointer()
+            .text_color(p.text)
+            .hover(|s| s.bg(p.selected).text_color(p.accent))
+            .on_click(on_click)
+            .child(
+                div()
+                    .w(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon_tinted(kind, 13.0, p.accent_soft, p)),
+            )
+            .child(label)
     }
 }

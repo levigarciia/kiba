@@ -1049,6 +1049,14 @@ impl KibaApp {
                     }
                     return;
                 }
+                ModalState::FavoriteIconPicker { .. } => {
+                    if key == "escape" {
+                        self.modal = None;
+                        self.restore_focus(window, cx);
+                        cx.notify();
+                    }
+                    return;
+                }
                 ModalState::Editor
                 | ModalState::Commands
                 | ModalState::Themes
