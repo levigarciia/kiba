@@ -116,6 +116,40 @@ pub fn icon_for_favorite_path(path: &Path) -> &'static str {
     }
 }
 
+/// Para cada pasta especial, as variantes de nome que podem existir no
+/// diretório home, em ordem de preferência (a primeira existente vence).
+const LOCALIZED_DIRS: &[(&[&str], &[&str])] = &[
+    (&["documentos"], &["Documentos", "Documents"]),
+    (&["downloads"], &["Downloads"]),
+    (&["imagens", "pictures"], &["Imagens", "Pictures"]),
+    (&["screenshots", "capturas de tela"], &["Capturas de tela", "Screenshots"]),
+    (&["vídeos", "videos"], &["Vídeos", "Videos"]),
+    (&["músicas", "music"], &["Músicas", "Music"]),
+    (&["projetos", "projects", "code"], &["Projetos", "Projects", "code"]),
+    (&["desktop", "área de trabalho"], &["Área de trabalho", "Desktop"]),
+];
+
+/// Resolve o caminho real de um favorito de pasta especial. Se o caminho salvo
+/// não existe, tenta a variante localizada (ou em inglês) no home do usuário,
+/// para que atalhos antigos apontem para a pasta que realmente existe.
+fn resolve_favorite_path(home: &PathBuf, name: &str, saved: &Path) -> PathBuf {
+    if saved.exists() {
+        return saved.to_path_buf();
+    }
+    let key = name.to_ascii_lowercase();
+    for (aliases, variants) in LOCALIZED_DIRS {
+        if aliases.iter().any(|a| key == a.to_ascii_lowercase()) {
+            for variant in *variants {
+                let p = home.join(variant);
+                if p.is_dir() {
+                    return p;
+                }
+            }
+        }
+    }
+    saved.to_path_buf()
+}
+
 pub fn default_sidebar_favorites(home: &str) -> Vec<SidebarFavorite> {
     let base = PathBuf::from(home);
     let candidates = [
@@ -163,6 +197,42 @@ impl AppConfig {
                 cfg.icon_style = cfg.icon_style.min(3);
                 cfg.sidebar_width = cfg.sidebar_width.clamp(176., 380.);
                 cfg.preview_width = cfg.preview_width.clamp(180., 480.);
+                // Corrige atalhos antigos que apontam para o nome em inglês de uma
+                // pasta especial quando a versão localizada existe no home (ex.
+                // "Imagens" apontando para /home/levi/Pictures que não existe).
+                let mut dirty = false;
+                let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
+                for fav in &mut cfg.favorites {
+                    if fav.path.parent().is_some_and(|p| p == home) {
+                        let fixed = resolve_favorite_path(&home, &fav.name, &fav.path);
+                        if fixed != fav.path {
+                            fav.path = fixed;
+                            dirty = true;
+                        }
+                    }
+                }
+                // Move a entrada de visualização por diretório do nome em inglês
+                // para o localizado, quando o caminho salvo não existe mais.
+                if let Some((old_path, view_mode)) = cfg
+                    .directory_views
+                    .iter()
+                    .find(|(p, _)| p.parent().is_some_and(|x| x == &home) && !p.exists())
+                    .map(|(p, v)| (p.clone(), *v))
+                {
+                    let name = old_path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let fixed = resolve_favorite_path(&home, &name, &old_path);
+                    if fixed != old_path {
+                        cfg.directory_views.remove(&old_path);
+                        cfg.directory_views.insert(fixed, view_mode);
+                        dirty = true;
+                    }
+                }
+                if dirty {
+                    let _ = cfg.save();
+                }
                 return cfg;
             }
         }
