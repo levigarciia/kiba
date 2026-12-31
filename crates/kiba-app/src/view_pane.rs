@@ -17,6 +17,21 @@ use kiba_ui::{
 use std::ops::Range;
 use std::path::PathBuf;
 
+impl RubberBand {
+    // The anchor follows the content. Pointer events are window-relative.
+    fn viewport_rect(
+        &self,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        offset: gpui::Point<gpui::Pixels>,
+    ) -> gpui::Bounds<gpui::Pixels> {
+        let zero = gpui::point(px(0.), px(0.));
+        let max = gpui::point(bounds.size.width, bounds.size.height);
+        let start = (self.start + offset).clamp(&zero, &max);
+        let end = (self.end - bounds.origin).clamp(&zero, &max);
+        gpui::Bounds::from_corners(start.min(&end), start.max(&end))
+    }
+}
+
 impl KibaApp {
     pub fn render_pane(
         &mut self,
@@ -524,10 +539,7 @@ impl KibaApp {
         let list = uniform_list(
             ("file-ul", pane_idx),
             count.div_ceil(columns),
-            cx.processor(move |this, range: Range<usize>, window, cx| {
-                // Captura o deslocamento da área de arquivos na janela para
-                // converter coordenadas do mouse em coordenadas de conteúdo.
-                this.list_wrap_offset[pane_idx] = window.element_offset();
+            cx.processor(move |this, range: Range<usize>, _window, cx| {
                 let p = this.palette;
                 let is_active_pane = this.active_pane == pane_idx;
                 let pane = this.pane(pane_idx);
@@ -978,9 +990,9 @@ impl KibaApp {
         .track_scroll(&scroll_handle)
         .size_full();
 
-        let offset = self.list_wrap_offset[pane_idx];
         let mut wrap = div()
             .id(("list-wrap", pane_idx))
+            .overflow_hidden()
             .relative()
             .flex_1()
             .min_h_0()
@@ -1011,9 +1023,10 @@ impl KibaApp {
                         this.input_focus = InputFocus::None;
                     }
                     this.active_pane = pane_idx;
+                    let scroll = this.pane(pane_idx).scroll.0.borrow().base_handle.clone();
                     this.rubber_band = Some(RubberBand {
                         pane_idx,
-                        start: ev.position,
+                        start: ev.position - scroll.bounds().origin - scroll.offset(),
                         end: ev.position,
                     });
                     cx.notify();
@@ -1023,13 +1036,15 @@ impl KibaApp {
 
         if let Some(band) = &self.rubber_band {
             if band.pane_idx == pane_idx {
+                let scroll = scroll_handle.0.borrow();
+                let rect = band.viewport_rect(scroll.base_handle.bounds(), scroll.base_handle.offset());
                 wrap = wrap.child(
                     div()
                         .absolute()
-                        .left((band.start.x.min(band.end.x)) - offset.x)
-                        .top((band.start.y.min(band.end.y)) - offset.y)
-                        .w((band.end.x - band.start.x).abs())
-                        .h((band.end.y - band.start.y).abs())
+                        .left(rect.origin.x)
+                        .top(rect.origin.y)
+                        .w(rect.size.width)
+                        .h(rect.size.height)
                         .border_1()
                         .border_color(p.accent)
                         .bg(gpui::Rgba {
@@ -1045,77 +1060,41 @@ impl KibaApp {
         wrap.into_any_element()
     }
 
-    /// Finaliza o arraste de área (marquee): seleciona todas as faixas de linhas
-    /// cujo intervalo vertical se sobrepõe ao retângulo do arraste.
-    pub fn apply_rubber_band(&mut self, pane_idx: usize, cx: &mut Context<Self>) {
-        let Some(band) = self.rubber_band.take() else {
-            return;
-        };
-        // Um clique sem arrasto (ou arrasto abaixo do limiar) não seleciona área:
-        // apenas limpa a seleção, como clicar no fundo da lista.
-        let dx: f32 = (band.end.x - band.start.x).abs().into();
-        let dy: f32 = (band.end.y - band.start.y).abs().into();
-        if dx < 6.0 && dy < 6.0 {
-            self.pane_mut(pane_idx).selected.clear();
-            cx.notify();
-            return;
-        }
-        // Lê os dados do painel dentro de um escopo para liberar o empréstimo
-        // imutável antes de mutar a seleção abaixo.
-        let (count, cursor_idx, rows, columns, strip_height, offset, scroll) = {
-            let pane = self.pane(pane_idx);
-            let count = pane.rows.len();
-            let cursor_idx = pane.cursor_idx;
-            if count == 0 {
-                cx.notify();
-                return;
-            }
-            let view = pane.view;
-            let grid = matches!(view, kiba_core::ViewMode::Grid | kiba_core::ViewMode::Gallery);
-            let columns = if grid { pane.columns.max(1) } else { 1 };
-            let tile = self.tile_size(pane_idx);
-            let image_h = tile * if view == kiba_core::ViewMode::Gallery { 0.8 } else { 0.72 };
-            let strip_height = if grid {
-                image_h + if view == kiba_core::ViewMode::Gallery { 42. } else { 58. }
-            } else if view == kiba_core::ViewMode::Compact {
-                if self.config.spacious { 32. } else { 26. }
-            } else {
-                if self.config.spacious { 44. } else { 36. }
-            };
-            let offset = self.list_wrap_offset[pane_idx];
-            let scroll = pane.scroll.0.borrow().base_handle.offset().y;
-            let rows = pane.rows.clone();
-            (count, cursor_idx, rows, columns, strip_height, offset, scroll)
-        };
-
-        let band_top: f32 =
-            f32::from(band.start.y.min(band.end.y) - offset.y + scroll).max(0.0);
-        let band_bottom: f32 = f32::from(band.start.y.max(band.end.y) - offset.y + scroll);
-
-        let mut selected = std::collections::HashSet::new();
-        let num_strips = count.div_ceil(columns);
-        for strip in 0..num_strips {
-            let strip_top = strip as f32 * strip_height;
-            let strip_bottom = strip_top + strip_height;
-            if strip_bottom <= band_top || strip_top >= band_bottom {
-                continue;
-            }
-            let lo = strip * columns;
-            let hi = ((strip + 1) * columns).min(count);
-            for idx in lo..hi {
-                if let Some(row) = rows.get(idx) {
-                    selected.insert(row.entry.path.clone());
+    pub fn apply_rubber_band(&mut self, band: RubberBand, cx: &mut Context<Self>) {
+        let pane = self.pane_mut(band.pane_idx);
+        let scroll = pane.scroll.0.borrow();
+        let bounds = scroll.base_handle.bounds();
+        let offset = scroll.base_handle.offset();
+        let rect = band.viewport_rect(bounds, offset);
+        let columns = pane.columns.max(1);
+        let lines = pane.rows.len().div_ceil(columns);
+        let mut selected = AHashSet::new();
+        if let Some(size) = scroll.last_item_size
+            && lines > 0
+            && (rect.size.width >= px(6.) || rect.size.height >= px(6.))
+        {
+            let cell = gpui::size(bounds.size.width / columns as f32, size.contents.height / lines as f32);
+            if cell.width > px(0.) && cell.height > px(0.) {
+                let first = ((rect.top() - offset.y) / cell.height).floor() as usize;
+                let last = ((rect.bottom() - offset.y) / cell.height).ceil() as usize;
+                for line in first..last.min(lines) {
+                    for col in 0..columns {
+                        let left = offset.x + cell.width * col as f32;
+                        if left < rect.right() && left + cell.width > rect.left()
+                            && let Some(row) = pane.rows.get(line * columns + col)
+                        {
+                            selected.insert(row.entry.path.clone());
+                        }
+                    }
                 }
             }
         }
-
+        drop(scroll);
         if selected.is_empty() {
-            // Nada sob o arraste: mantém a seleção atual (ou limpa se clicou sem arrastar).
-            self.pane_mut(pane_idx).selected.clear();
+            pane.selected.clear();
         } else {
-            self.pane_mut(pane_idx).selected.extend(selected);
+            pane.selected.extend(selected);
         }
-        self.pane_mut(pane_idx).cursor_idx = cursor_idx;
         cx.notify();
     }
 
@@ -1619,5 +1598,36 @@ impl KibaApp {
         }
 
         div().flex_1().min_h_0().flex().flex_col().child(grid)
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+    use gpui::{Bounds, point, size};
+
+    #[test]
+    fn reversed_drag_in_scrolled_second_pane() {
+        let bounds = Bounds::new(point(px(600.), px(100.)), size(px(400.), px(300.)));
+        let band = RubberBand {
+            pane_idx: 1,
+            start: point(px(200.), px(400.)),
+            end: point(px(620.), px(130.)),
+        };
+        let rect = band.viewport_rect(bounds, point(px(0.), px(-250.)));
+        assert_eq!(rect.origin, point(px(20.), px(30.)));
+        assert_eq!(rect.size, size(px(180.), px(120.)));
+    }
+
+    #[test]
+    fn drag_stays_inside_resized_pane() {
+        let bounds = Bounds::new(point(px(230.), px(80.)), size(px(320.), px(180.)));
+        let band = RubberBand {
+            pane_idx: 0,
+            start: point(px(10.), px(20.)),
+            end: point(px(900.), px(700.)),
+        };
+        let rect = band.viewport_rect(bounds, point(px(0.), px(0.)));
+        assert_eq!(rect.size, size(px(310.), px(160.)));
     }
 }

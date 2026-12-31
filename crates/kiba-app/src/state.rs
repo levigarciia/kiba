@@ -311,11 +311,6 @@ pub struct KibaApp {
     pub context_menu: Option<ContextMenu>,
     pub favorite_ctx_menu: Option<FavoriteCtxMenu>,
     pub rubber_band: Option<RubberBand>,
-    /// Deslocamento de cada área de arquivos na janela, capturado durante a
-    /// pintura para converter a posição do mouse em coordenadas de conteúdo
-    /// durante o arraste de área (marquee). Um índice por painel (exibição
-    /// dividida).
-    pub list_wrap_offset: [Point<Pixels>; 2],
     pub modal: Option<ModalState>,
     pub toast: Option<StatusToast>,
 
@@ -410,7 +405,6 @@ impl KibaApp {
             context_menu: None,
             favorite_ctx_menu: None,
             rubber_band: None,
-            list_wrap_offset: [Point::default(), Point::default()],
             modal: None,
             toast: None,
             thumbnails: Default::default(),
@@ -509,14 +503,15 @@ impl Render for KibaApp {
             }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
-                cx.listener(move |this, _, _window, cx| {
+                cx.listener(move |this, ev: &gpui::MouseUpEvent, _window, cx| {
                     this.resizing_split = None;
                     if this.resizing_sidebar {
                         this.resizing_sidebar = false;
                         this.save_config();
                     }
-                    if this.rubber_band.is_some() {
-                        this.apply_rubber_band(this.rubber_band.as_ref().unwrap().pane_idx, cx);
+                    if let Some(mut band) = this.rubber_band.take() {
+                        band.end = ev.position;
+                        this.apply_rubber_band(band, cx);
                     }
                 }),
             )
